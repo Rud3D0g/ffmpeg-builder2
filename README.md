@@ -87,7 +87,7 @@ All settings are environment variables passed with `podman run -e` (or
 | `WITH_X264` | `1` | Build and link x264 |
 | `WITH_X265` | `1` | Build and link x265 |
 | `WITH_ZLIB` | `1` | Enable zlib |
-| `WITH_FREETYPE` | `1` | Enable freetype/fontconfig (drawtext) |
+| `WITH_FREETYPE` | `1` | Enable freetype/harfbuzz/fontconfig (drawtext) |
 | `WITH_OPUS` | `1` | Build and link libopus (Opus encoding) |
 | `WITH_MP3LAME` | `1` | Build and link libmp3lame (MP3 encoding) |
 | `WITH_VORBIS` | `1` | Build and link libvorbis/libogg (Vorbis encoding) |

@@ -258,7 +258,8 @@ CONFIGURE_ARGS=(
 )
 
 [[ "$WITH_ZLIB" == "1" ]] && CONFIGURE_ARGS+=(--enable-zlib)
-[[ "$WITH_FREETYPE" == "1" ]] && CONFIGURE_ARGS+=(--enable-libfreetype --enable-libfontconfig)
+# drawtext requires freetype + harfbuzz (fontconfig is only suggested).
+[[ "$WITH_FREETYPE" == "1" ]] && CONFIGURE_ARGS+=(--enable-libfreetype --enable-libharfbuzz --enable-libfontconfig)
 [[ "$WITH_X264" == "1" ]] && CONFIGURE_ARGS+=(--enable-libx264)
 [[ "$WITH_X265" == "1" ]] && CONFIGURE_ARGS+=(--enable-libx265)
 [[ "$WITH_OPUS" == "1" ]] && CONFIGURE_ARGS+=(--enable-libopus)
@@ -284,9 +285,7 @@ make -j"$JOBS"
 [[ "$WITH_OPUS" == "1" ]]     && require_component encoders libopus
 [[ "$WITH_MP3LAME" == "1" ]]  && require_component encoders libmp3lame
 [[ "$WITH_VORBIS" == "1" ]]   && require_component encoders libvorbis
-if [[ "$WITH_FREETYPE" == "1" ]] && ! ./ffmpeg -hide_banner -filters 2>/dev/null | grep -qw drawtext; then
-    log "Warning: freetype/fontconfig requested but the drawtext filter is missing"
-fi
+[[ "$WITH_FREETYPE" == "1" ]] && require_component filters drawtext
 
 # ---------------------------------------------------------------------------
 # Publish results
