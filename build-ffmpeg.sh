@@ -20,9 +20,13 @@ X265_REPO="${X265_REPO:-https://bitbucket.org/multicoreware/x265_git.git}"
 X265_REF="${X265_REF:-master}"
 
 OPUS_URL="${OPUS_URL:-https://downloads.xiph.org/releases/opus/opus-1.4.tar.gz}"
+OPUS_SHA256="${OPUS_SHA256:-c9b32b4253be5ae63d1ff16eea06b94b5f0f2951b7a02aceef58e3a3ce49c51f}"
 LAME_URL="${LAME_URL:-https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz}"
+LAME_SHA256="${LAME_SHA256:-ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e}"
 VORBIS_URL="${VORBIS_URL:-https://downloads.xiph.org/releases/vorbis/libvorbis-1.3.7.tar.gz}"
+VORBIS_SHA256="${VORBIS_SHA256:-0e982409a9c3fc82ee06e08205b1355e5c6aa4c36bca58146ef399621b0ce5ab}"
 OGG_URL="${OGG_URL:-https://downloads.xiph.org/releases/ogg/libogg-1.3.5.tar.gz}"
+OGG_SHA256="${OGG_SHA256:-0eb4b4b9420a0f51db142ba3f9c64b333f826532dc0f48c6410ae51f4799b664}"
 
 WITH_X264="${WITH_X264:-1}"
 WITH_X265="${WITH_X265:-1}"
@@ -69,22 +73,36 @@ fetch_git() {
     git -C "$dir" rev-parse HEAD
 }
 
-# build_tarball <name> <url> <configure-command...>
-# Downloads and builds an autotools-based library from a release tarball,
-# skipping the work if it is already installed under $PREFIX.
-build_tarball() {
-    local name="$1" url="$2"
-    shift 2
-
-    if pkg-config --exists "$name"; then
-        log "Skipping $name: already installed"
+# verify_sha256 <file> <expected>
+# Checks a downloaded file against an expected SHA256. An empty <expected>
+# skips the check (e.g. when a URL is overridden without a matching checksum).
+verify_sha256() {
+    local file="$1" expected="$2"
+    if [[ -z "$expected" ]]; then
+        log "Warning: no SHA256 provided for $(basename "$file"), skipping verification"
         return 0
     fi
+    local actual
+    actual="$(sha256sum "$file" | cut -d' ' -f1)"
+    if [[ "$actual" != "$expected" ]]; then
+        printf 'ERROR: checksum mismatch for %s\n  expected: %s\n  actual:   %s\n' \
+            "$(basename "$file")" "$expected" "$actual" >&2
+        return 1
+    fi
+    log "Verified SHA256 of $(basename "$file")"
+}
+
+# build_lib <name> <url> <sha256> [configure-args...]
+# Downloads, configures (static), builds and installs a library into $PREFIX.
+# Results are cached under $BUILD_ROOT/<name>; remove that directory to rebuild.
+build_lib() {
+    local name="$1" url="$2" sha="$3"
+    shift 3
 
     local src="$BUILD_ROOT/$name"
-    local stamp="$src/.built-$name"
+    local stamp="$src/.installed"
     if [[ -f "$stamp" ]]; then
-        log "Skipping $name: already built (remove $stamp to rebuild)"
+        log "Skipping $name: already installed (remove $src to rebuild)"
         return 0
     fi
 
@@ -92,12 +110,32 @@ build_tarball() {
     rm -rf "$src"
     mkdir -p "$src"
     curl -fsSL "$url" -o "$BUILD_ROOT/$name.tar.gz"
+    verify_sha256 "$BUILD_ROOT/$name.tar.gz" "$sha"
     tar -xf "$BUILD_ROOT/$name.tar.gz" -C "$src" --strip-components=1 --no-same-owner
 
     cd "$src"
     log "Building $name"
-    "$@"
+    ./configure --prefix="$PREFIX" --enable-static --disable-shared "$@"
+    make -j"$JOBS"
+    make install
     touch "$stamp"
+}
+
+# require_component <type> <name>
+# Fails if a requested codec/filter is missing from the freshly built binary,
+# so that a silent configure drop cannot slip through unnoticed.
+require_component() {
+    local type="$1" name="$2" list
+    # Capture first: piping into `grep -q` can fail under `pipefail` when grep
+    # closes the pipe early and ffmpeg dies from SIGPIPE.
+    list="$(./ffmpeg -hide_banner "-$type" 2>/dev/null || true)"
+    if grep -qw -- "$name" <<< "$list"; then
+        log "Confirmed $type: $name"
+    else
+        printf 'ERROR: %s "%s" was requested but is missing from the build\n' \
+            "$type" "$name" >&2
+        return 1
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -131,18 +169,20 @@ if [[ "$WITH_X265" == "1" ]]; then
     # Some x265 versions do not install a pkg-config file; FFmpeg needs one.
     if [[ ! -f "$PREFIX/lib/pkgconfig/x265.pc" && ! -f "$PREFIX/lib64/pkgconfig/x265.pc" ]]; then
         log "Generating x265.pc"
-        PC_DIR="$PREFIX/lib/pkgconfig"
-        [[ -d "$PREFIX/lib64" ]] && PC_DIR="$PREFIX/lib64/pkgconfig"
+        # Point libdir at wherever the static library actually landed.
+        X265_LIBDIR="$PREFIX/lib"
+        [[ -f "$PREFIX/lib64/libx265.a" ]] && X265_LIBDIR="$PREFIX/lib64"
+        PC_DIR="$X265_LIBDIR/pkgconfig"
         mkdir -p "$PC_DIR"
         cat > "$PC_DIR/x265.pc" <<EOF
 prefix=$PREFIX
 exec_prefix=\${prefix}
-libdir=\${exec_prefix}/lib64
+libdir=$X265_LIBDIR
 includedir=\${prefix}/include
 
 Name: x265
 Description: H.265/HEVC video encoder
-Version: 4.0
+Version: ${X265_PC_VERSION:-4.0}
 Libs: -L\${libdir} -lx265
 Libs.private: -lstdc++ -lm -lpthread -ldl
 Cflags: -I\${includedir}
@@ -153,26 +193,22 @@ else
 fi
 
 if [[ "$WITH_OPUS" == "1" ]]; then
-    build_tarball opus "$OPUS_URL" \
-        bash -c './configure --prefix="$0" --enable-static --disable-shared && make -j"$1" && make install' "$PREFIX" "$JOBS"
+    build_lib opus "$OPUS_URL" "$OPUS_SHA256"
     OPUS_INFO="$OPUS_URL"
 else
     OPUS_INFO="disabled"
 fi
 
 if [[ "$WITH_MP3LAME" == "1" ]]; then
-    build_tarball lame "$LAME_URL" \
-        bash -c './configure --prefix="$0" --enable-static --disable-shared --disable-frontend --disable-decoder && make -j"$1" && make install' "$PREFIX" "$JOBS"
+    build_lib lame "$LAME_URL" "$LAME_SHA256" --disable-frontend --disable-decoder
     MP3LAME_INFO="$LAME_URL"
 else
     MP3LAME_INFO="disabled"
 fi
 
 if [[ "$WITH_VORBIS" == "1" ]]; then
-    build_tarball ogg "$OGG_URL" \
-        bash -c './configure --prefix="$0" --enable-static --disable-shared && make -j"$1" && make install' "$PREFIX" "$JOBS"
-    build_tarball vorbis "$VORBIS_URL" \
-        bash -c './configure --prefix="$0" --enable-static --disable-shared --with-ogg="$0" && make -j"$1" && make install' "$PREFIX" "$JOBS"
+    build_lib ogg "$OGG_URL" "$OGG_SHA256"
+    build_lib vorbis "$VORBIS_URL" "$VORBIS_SHA256" --with-ogg="$PREFIX"
     VORBIS_INFO="$VORBIS_URL"
 else
     VORBIS_INFO="disabled"
@@ -230,7 +266,10 @@ CONFIGURE_ARGS=(
 [[ "$WITH_VORBIS" == "1" ]] && CONFIGURE_ARGS+=(--enable-libvorbis)
 
 if [[ -n "$FFMPEG_CONFIGURE_EXTRA" ]]; then
-    read -r -a EXTRA_ARGS <<< "$FFMPEG_CONFIGURE_EXTRA"
+    # Evaluated as shell so quoted values survive, e.g.
+    #   FFMPEG_CONFIGURE_EXTRA='--extra-cflags="-DFOO=bar baz"'
+    # Only pass trusted values: they run inside the build container.
+    eval "EXTRA_ARGS=($FFMPEG_CONFIGURE_EXTRA)"
     CONFIGURE_ARGS+=("${EXTRA_ARGS[@]}")
 fi
 
@@ -238,6 +277,16 @@ fi
 
 log "Building FFmpeg (jobs: $JOBS)"
 make -j"$JOBS"
+
+# Verify that everything requested actually made it into the binary.
+[[ "$WITH_X264" == "1" ]]     && require_component encoders libx264
+[[ "$WITH_X265" == "1" ]]     && require_component encoders libx265
+[[ "$WITH_OPUS" == "1" ]]     && require_component encoders libopus
+[[ "$WITH_MP3LAME" == "1" ]]  && require_component encoders libmp3lame
+[[ "$WITH_VORBIS" == "1" ]]   && require_component encoders libvorbis
+if [[ "$WITH_FREETYPE" == "1" ]] && ! ./ffmpeg -hide_banner -filters 2>/dev/null | grep -qw drawtext; then
+    log "Warning: freetype/fontconfig requested but the drawtext filter is missing"
+fi
 
 # ---------------------------------------------------------------------------
 # Publish results

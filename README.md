@@ -95,9 +95,14 @@ All settings are environment variables passed with `podman run -e` (or
 | `LAME_URL` | SourceForge 3.100 tarball | libmp3lame source tarball URL |
 | `VORBIS_URL` | Xiph 1.3.7 tarball | libvorbis source tarball URL |
 | `OGG_URL` | Xiph 1.3.5 tarball | libogg source tarball URL |
+| `OPUS_SHA256` / `LAME_SHA256` / `VORBIS_SHA256` / `OGG_SHA256` | pinned | Expected checksums; set empty to skip when overriding a URL |
 | `JOBS` | `nproc` | Parallel build jobs |
-| `FFMPEG_CONFIGURE_EXTRA` | – | Extra `./configure` flags, e.g. `--enable-libvpx` |
+| `FFMPEG_CONFIGURE_EXTRA` | – | Extra `./configure` flags, e.g. `--enable-libvpx`. Evaluated as shell, so quoted values work; only pass trusted input. |
 | `OUTPUT_DIR` | `/output` | Where binaries are published |
+
+Downloaded sources are checksum-verified. After building, the script checks
+that every requested codec is actually present in the binary and fails the
+build otherwise (a missing `drawtext` filter is only warned about).
 
 Examples:
 
