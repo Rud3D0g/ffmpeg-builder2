@@ -43,7 +43,8 @@ Run it:
   `./output` into the container.
 
 By default x264 and x265 are built from source and linked in, so H.264 and
-H.265 encoding work. FFmpeg is configured with `--enable-gpl
+H.265 encoding work. Opus, MP3 (libmp3lame) and Vorbis support are also built
+from source and linked in. FFmpeg is configured with `--enable-gpl
 --enable-version3` (required by x264).
 
 ## Choosing the source repository
@@ -87,6 +88,13 @@ All settings are environment variables passed with `podman run -e` (or
 | `WITH_X265` | `1` | Build and link x265 |
 | `WITH_ZLIB` | `1` | Enable zlib |
 | `WITH_FREETYPE` | `1` | Enable freetype/fontconfig (drawtext) |
+| `WITH_OPUS` | `1` | Build and link libopus (Opus encoding) |
+| `WITH_MP3LAME` | `1` | Build and link libmp3lame (MP3 encoding) |
+| `WITH_VORBIS` | `1` | Build and link libvorbis/libogg (Vorbis encoding) |
+| `OPUS_URL` | Xiph 1.4 tarball | Opus source tarball URL |
+| `LAME_URL` | SourceForge 3.100 tarball | libmp3lame source tarball URL |
+| `VORBIS_URL` | Xiph 1.3.7 tarball | libvorbis source tarball URL |
+| `OGG_URL` | Xiph 1.3.5 tarball | libogg source tarball URL |
 | `JOBS` | `nproc` | Parallel build jobs |
 | `FFMPEG_CONFIGURE_EXTRA` | – | Extra `./configure` flags, e.g. `--enable-libvpx` |
 | `OUTPUT_DIR` | `/output` | Where binaries are published |
@@ -95,7 +103,7 @@ Examples:
 
 ```bash
 # Minimal build, no external codecs
-make build RUN_ARGS='-e WITH_X264=0 -e WITH_X265=0'
+make build RUN_ARGS='-e WITH_X264=0 -e WITH_X265=0 -e WITH_OPUS=0 -e WITH_MP3LAME=0 -e WITH_VORBIS=0'
 
 # Latest release branch, more jobs
 make build RUN_ARGS='-e FFMPEG_REF=release/8.0 -e JOBS=8'

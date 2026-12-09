@@ -19,10 +19,18 @@ X264_REF="${X264_REF:-stable}"
 X265_REPO="${X265_REPO:-https://bitbucket.org/multicoreware/x265_git.git}"
 X265_REF="${X265_REF:-master}"
 
+OPUS_URL="${OPUS_URL:-https://downloads.xiph.org/releases/opus/opus-1.4.tar.gz}"
+LAME_URL="${LAME_URL:-https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz}"
+VORBIS_URL="${VORBIS_URL:-https://downloads.xiph.org/releases/vorbis/libvorbis-1.3.7.tar.gz}"
+OGG_URL="${OGG_URL:-https://downloads.xiph.org/releases/ogg/libogg-1.3.5.tar.gz}"
+
 WITH_X264="${WITH_X264:-1}"
 WITH_X265="${WITH_X265:-1}"
 WITH_ZLIB="${WITH_ZLIB:-1}"
 WITH_FREETYPE="${WITH_FREETYPE:-1}"
+WITH_OPUS="${WITH_OPUS:-1}"
+WITH_MP3LAME="${WITH_MP3LAME:-1}"
+WITH_VORBIS="${WITH_VORBIS:-1}"
 
 BUILD_ROOT="${BUILD_ROOT:-/build}"
 OUTPUT_DIR="${OUTPUT_DIR:-/output}"
@@ -59,6 +67,37 @@ fetch_git() {
     git -C "$dir" checkout -q --detach FETCH_HEAD
 
     git -C "$dir" rev-parse HEAD
+}
+
+# build_tarball <name> <url> <configure-command...>
+# Downloads and builds an autotools-based library from a release tarball,
+# skipping the work if it is already installed under $PREFIX.
+build_tarball() {
+    local name="$1" url="$2"
+    shift 2
+
+    if pkg-config --exists "$name"; then
+        log "Skipping $name: already installed"
+        return 0
+    fi
+
+    local src="$BUILD_ROOT/$name"
+    local stamp="$src/.built-$name"
+    if [[ -f "$stamp" ]]; then
+        log "Skipping $name: already built (remove $stamp to rebuild)"
+        return 0
+    fi
+
+    log "Downloading $name: $url"
+    rm -rf "$src"
+    mkdir -p "$src"
+    curl -fsSL "$url" -o "$BUILD_ROOT/$name.tar.gz"
+    tar -xf "$BUILD_ROOT/$name.tar.gz" -C "$src" --strip-components=1 --no-same-owner
+
+    cd "$src"
+    log "Building $name"
+    "$@"
+    touch "$stamp"
 }
 
 # ---------------------------------------------------------------------------
@@ -113,6 +152,32 @@ else
     X265_COMMIT="disabled"
 fi
 
+if [[ "$WITH_OPUS" == "1" ]]; then
+    build_tarball opus "$OPUS_URL" \
+        bash -c './configure --prefix="$0" --enable-static --disable-shared && make -j"$1" && make install' "$PREFIX" "$JOBS"
+    OPUS_INFO="$OPUS_URL"
+else
+    OPUS_INFO="disabled"
+fi
+
+if [[ "$WITH_MP3LAME" == "1" ]]; then
+    build_tarball lame "$LAME_URL" \
+        bash -c './configure --prefix="$0" --enable-static --disable-shared --disable-frontend --disable-decoder && make -j"$1" && make install' "$PREFIX" "$JOBS"
+    MP3LAME_INFO="$LAME_URL"
+else
+    MP3LAME_INFO="disabled"
+fi
+
+if [[ "$WITH_VORBIS" == "1" ]]; then
+    build_tarball ogg "$OGG_URL" \
+        bash -c './configure --prefix="$0" --enable-static --disable-shared && make -j"$1" && make install' "$PREFIX" "$JOBS"
+    build_tarball vorbis "$VORBIS_URL" \
+        bash -c './configure --prefix="$0" --enable-static --disable-shared --with-ogg="$0" && make -j"$1" && make install' "$PREFIX" "$JOBS"
+    VORBIS_INFO="$VORBIS_URL"
+else
+    VORBIS_INFO="disabled"
+fi
+
 # ---------------------------------------------------------------------------
 # FFmpeg source
 # ---------------------------------------------------------------------------
@@ -160,6 +225,9 @@ CONFIGURE_ARGS=(
 [[ "$WITH_FREETYPE" == "1" ]] && CONFIGURE_ARGS+=(--enable-libfreetype --enable-libfontconfig)
 [[ "$WITH_X264" == "1" ]] && CONFIGURE_ARGS+=(--enable-libx264)
 [[ "$WITH_X265" == "1" ]] && CONFIGURE_ARGS+=(--enable-libx265)
+[[ "$WITH_OPUS" == "1" ]] && CONFIGURE_ARGS+=(--enable-libopus)
+[[ "$WITH_MP3LAME" == "1" ]] && CONFIGURE_ARGS+=(--enable-libmp3lame)
+[[ "$WITH_VORBIS" == "1" ]] && CONFIGURE_ARGS+=(--enable-libvorbis)
 
 if [[ -n "$FFMPEG_CONFIGURE_EXTRA" ]]; then
     read -r -a EXTRA_ARGS <<< "$FFMPEG_CONFIGURE_EXTRA"
@@ -187,6 +255,9 @@ install -m 0755 ffmpeg ffprobe "$OUTPUT_DIR/"
     echo "FFmpeg commit: $FFMPEG_COMMIT"
     echo "x264 commit:  $X264_COMMIT"
     echo "x265 commit:  $X265_COMMIT"
+    echo "opus source:  $OPUS_INFO"
+    echo "mp3lame src:  $MP3LAME_INFO"
+    echo "vorbis src:   $VORBIS_INFO"
     echo
     echo "--- ffmpeg -version ---"
     ./ffmpeg -version
