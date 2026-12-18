@@ -27,20 +27,32 @@ VORBIS_URL="${VORBIS_URL:-https://downloads.xiph.org/releases/vorbis/libvorbis-1
 VORBIS_SHA256="${VORBIS_SHA256:-0e982409a9c3fc82ee06e08205b1355e5c6aa4c36bca58146ef399621b0ce5ab}"
 OGG_URL="${OGG_URL:-https://downloads.xiph.org/releases/ogg/libogg-1.3.5.tar.gz}"
 OGG_SHA256="${OGG_SHA256:-0eb4b4b9420a0f51db142ba3f9c64b333f826532dc0f48c6410ae51f4799b664}"
+GSM_URL="${GSM_URL:-https://www.quut.com/gsm/gsm-1.0.22.tar.gz}"
+GSM_SHA256="${GSM_SHA256:-f0072e91f6bb85a878b2f6dbf4a0b7c850c4deb8049d554c65340b3bf69df0ac}"
 
 WITH_X264="${WITH_X264:-1}"
 WITH_X265="${WITH_X265:-1}"
 WITH_ZLIB="${WITH_ZLIB:-1}"
 WITH_FREETYPE="${WITH_FREETYPE:-1}"
+WITH_HARFBUZZ="${WITH_HARFBUZZ:-1}"
+WITH_FONTCONFIG="${WITH_FONTCONFIG:-1}"
 WITH_OPUS="${WITH_OPUS:-1}"
 WITH_MP3LAME="${WITH_MP3LAME:-1}"
 WITH_VORBIS="${WITH_VORBIS:-1}"
+WITH_GSM="${WITH_GSM:-1}"
+WITH_VULKAN="${WITH_VULKAN:-1}"
+WITH_CUDA="${WITH_CUDA:-1}"
+WITH_NVENC="${WITH_NVENC:-1}"
+WITH_NVDEC="${WITH_NVDEC:-1}"
+WITH_CUVID="${WITH_CUVID:-1}"
+WITH_CUDA_FILTERS="${WITH_CUDA_FILTERS:-1}"
 
 BUILD_ROOT="${BUILD_ROOT:-/build}"
 OUTPUT_DIR="${OUTPUT_DIR:-/output}"
 PREFIX="${PREFIX:-/usr/local}"
 JOBS="${JOBS:-$(nproc)}"
 FFMPEG_CONFIGURE_EXTRA="${FFMPEG_CONFIGURE_EXTRA:-}"
+CUDA_HOME="${CUDA_HOME:-/usr/local/cuda}"
 
 export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:$PREFIX/lib64/pkgconfig:${PKG_CONFIG_PATH:-}"
 
@@ -102,7 +114,10 @@ build_lib() {
     local src="$BUILD_ROOT/$name"
     local stamp="$src/.installed"
     if [[ -f "$stamp" ]]; then
-        log "Skipping $name: already installed (remove $src to rebuild)"
+        # $PREFIX lives in the container, not in the mounted cache, so the
+        # files must be reinstalled on every run.
+        log "Skipping $name build: already built (reinstalling into $PREFIX)"
+        make -C "$src" install
         return 0
     fi
 
@@ -214,6 +229,33 @@ else
     VORBIS_INFO="disabled"
 fi
 
+# libgsm has no configure script, so it is built by hand. -fPIC is required to
+# link the static library into the PIE ffmpeg executable.
+if [[ "$WITH_GSM" == "1" ]]; then
+    GSM_SRC="$BUILD_ROOT/gsm"
+    if [[ -f "$GSM_SRC/.installed" ]]; then
+        log "Skipping gsm build: already built (reinstalling into $PREFIX)"
+        install -D -m 0644 "$GSM_SRC/inc/gsm.h" "$PREFIX/include/gsm.h"
+        install -D -m 0644 "$GSM_SRC/lib/libgsm.a" "$PREFIX/lib/libgsm.a"
+    else
+        log "Downloading gsm: $GSM_URL"
+        rm -rf "$GSM_SRC"
+        mkdir -p "$GSM_SRC"
+        curl -fsSL "$GSM_URL" -o "$BUILD_ROOT/gsm.tar.gz"
+        verify_sha256 "$BUILD_ROOT/gsm.tar.gz" "$GSM_SHA256"
+        tar -xf "$BUILD_ROOT/gsm.tar.gz" -C "$GSM_SRC" --strip-components=1 --no-same-owner
+        log "Building gsm"
+        make -C "$GSM_SRC" -j"$JOBS" lib/libgsm.a \
+            CCFLAGS="-c -O2 -fPIC -DNeedFunctionPrototypes=1 -Wall -Wno-comment"
+        install -D -m 0644 "$GSM_SRC/inc/gsm.h" "$PREFIX/include/gsm.h"
+        install -D -m 0644 "$GSM_SRC/lib/libgsm.a" "$PREFIX/lib/libgsm.a"
+        touch "$GSM_SRC/.installed"
+    fi
+    GSM_INFO="$GSM_URL"
+else
+    GSM_INFO="disabled"
+fi
+
 # ---------------------------------------------------------------------------
 # FFmpeg source
 # ---------------------------------------------------------------------------
@@ -246,6 +288,9 @@ fi
 log "Configuring FFmpeg"
 cd "$SRC"
 
+EXTRA_CFLAGS="-I$PREFIX/include"
+EXTRA_LDFLAGS="-L$PREFIX/lib -L$PREFIX/lib64"
+
 CONFIGURE_ARGS=(
     --prefix="$PREFIX"
     --disable-doc
@@ -253,18 +298,53 @@ CONFIGURE_ARGS=(
     --enable-gpl
     --enable-version3
     --pkg-config-flags=--static
-    --extra-cflags="-I$PREFIX/include"
-    --extra-ldflags="-L$PREFIX/lib -L$PREFIX/lib64"
 )
 
 [[ "$WITH_ZLIB" == "1" ]] && CONFIGURE_ARGS+=(--enable-zlib)
-# drawtext requires freetype + harfbuzz (fontconfig is only suggested).
-[[ "$WITH_FREETYPE" == "1" ]] && CONFIGURE_ARGS+=(--enable-libfreetype --enable-libharfbuzz --enable-libfontconfig)
+# drawtext requires freetype; harfbuzz and fontconfig are optional.
+[[ "$WITH_FREETYPE" == "1" ]] && CONFIGURE_ARGS+=(--enable-libfreetype)
+[[ "$WITH_HARFBUZZ" == "1" ]] && CONFIGURE_ARGS+=(--enable-libharfbuzz)
+[[ "$WITH_FONTCONFIG" == "1" ]] && CONFIGURE_ARGS+=(--enable-libfontconfig)
 [[ "$WITH_X264" == "1" ]] && CONFIGURE_ARGS+=(--enable-libx264)
 [[ "$WITH_X265" == "1" ]] && CONFIGURE_ARGS+=(--enable-libx265)
 [[ "$WITH_OPUS" == "1" ]] && CONFIGURE_ARGS+=(--enable-libopus)
 [[ "$WITH_MP3LAME" == "1" ]] && CONFIGURE_ARGS+=(--enable-libmp3lame)
 [[ "$WITH_VORBIS" == "1" ]] && CONFIGURE_ARGS+=(--enable-libvorbis)
+[[ "$WITH_GSM" == "1" ]] && CONFIGURE_ARGS+=(--enable-libgsm)
+[[ "$WITH_VULKAN" == "1" ]] && CONFIGURE_ARGS+=(--enable-vulkan)
+
+if [[ "$WITH_CUDA" == "1" ]]; then
+    EXTRA_CFLAGS+=" -I$CUDA_HOME/include"
+    EXTRA_LDFLAGS+=" -L$CUDA_HOME/lib64"
+    # NVENC/NVDEC/CUVID: the driver API is loaded at runtime.
+    CONFIGURE_ARGS+=(
+        --enable-cuda
+        --enable-ffnvcodec
+    )
+    [[ "$WITH_NVENC" == "1" ]] && CONFIGURE_ARGS+=(--enable-nvenc)
+    [[ "$WITH_NVDEC" == "1" ]] && CONFIGURE_ARGS+=(--enable-nvdec)
+    [[ "$WITH_CUVID" == "1" ]] && CONFIGURE_ARGS+=(--enable-cuvid)
+    if [[ "$WITH_CUDA_FILTERS" == "1" ]]; then
+        # nvcc compiles the CUDA filters' kernels. cuda_nvcc is on FFmpeg's
+        # nonfree list, so this makes the binaries nonfree/unredistributable.
+        CONFIGURE_ARGS+=(
+            --enable-cuda-nvcc
+            --enable-nonfree
+            --nvcc="$CUDA_HOME/bin/nvcc"
+        )
+    fi
+fi
+
+CONFIGURE_ARGS+=(--extra-cflags="$EXTRA_CFLAGS" --extra-ldflags="$EXTRA_LDFLAGS")
+
+if [[ "$WITH_VULKAN" == "1" ]]; then VULKAN_INFO="enabled"; else VULKAN_INFO="disabled"; fi
+if [[ "$WITH_CUDA" != "1" ]]; then
+    CUDA_INFO="disabled"
+elif [[ "$WITH_CUDA_FILTERS" == "1" ]]; then
+    CUDA_INFO="enabled, including nonfree CUDA filters ($CUDA_HOME)"
+else
+    CUDA_INFO="enabled, NVENC/NVDEC/CUVID only ($CUDA_HOME)"
+fi
 
 if [[ -n "$FFMPEG_CONFIGURE_EXTRA" ]]; then
     # Evaluated as shell so quoted values survive, e.g.
@@ -285,7 +365,18 @@ make -j"$JOBS"
 [[ "$WITH_OPUS" == "1" ]]     && require_component encoders libopus
 [[ "$WITH_MP3LAME" == "1" ]]  && require_component encoders libmp3lame
 [[ "$WITH_VORBIS" == "1" ]]   && require_component encoders libvorbis
+[[ "$WITH_GSM" == "1" ]]      && require_component encoders libgsm
 [[ "$WITH_FREETYPE" == "1" ]] && require_component filters drawtext
+[[ "$WITH_VULKAN" == "1" ]]   && require_component filters avgblur_vulkan
+[[ "$WITH_CUDA" == "1" ]]     && require_component hwaccels cuda
+[[ "$WITH_CUDA" == "1" && "$WITH_NVENC" == "1" ]] && require_component encoders h264_nvenc
+[[ "$WITH_CUDA" == "1" && "$WITH_NVENC" == "1" ]] && require_component encoders hevc_nvenc
+[[ "$WITH_CUDA" == "1" && "$WITH_CUVID" == "1" ]] && require_component decoders h264_cuvid
+[[ "$WITH_CUDA" == "1" && "$WITH_CUDA_FILTERS" == "1" ]] && require_component filters scale_cuda
+
+# Native codecs that are always expected.
+require_component encoders aac
+require_component decoders mp3float
 
 # ---------------------------------------------------------------------------
 # Publish results
@@ -306,6 +397,9 @@ install -m 0755 ffmpeg ffprobe "$OUTPUT_DIR/"
     echo "opus source:  $OPUS_INFO"
     echo "mp3lame src:  $MP3LAME_INFO"
     echo "vorbis src:   $VORBIS_INFO"
+    echo "gsm source:   $GSM_INFO"
+    echo "vulkan:       $VULKAN_INFO"
+    echo "cuda:         $CUDA_INFO"
     echo
     echo "--- ffmpeg -version ---"
     ./ffmpeg -version
